@@ -1,28 +1,59 @@
-﻿import nodemailer from "nodemailer";
 import { env } from "../config/env";
 import { logger } from "../logging/logger";
 
-const createTransporter = () => {
-  return nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: parseInt(process.env.SMTP_PORT || "587"),
-    secure: process.env.SMTP_SECURE === "true", 
-    auth: {
-      user: process.env.SMTP_USER,
-      pass: process.env.SMTP_PASS,
+const BREVO_API_URL = "https://api.brevo.com/v3/smtp/email";
+
+interface SendEmailParams {
+  toEmail: string;
+  toName: string;
+  subject: string;
+  htmlContent: string;
+}
+
+async function sendBrevoEmail({ toEmail, toName, subject, htmlContent }: SendEmailParams): Promise<void> {
+  if (!env.BREVO_API_KEY) {
+    throw new Error("BREVO_API_KEY is not configured");
+  }
+  if (!env.BREVO_SENDER_EMAIL) {
+    throw new Error("BREVO_SENDER_EMAIL is not configured");
+  }
+
+  const response = await fetch(BREVO_API_URL, {
+    method: "POST",
+    headers: {
+      accept: "application/json",
+      "api-key": env.BREVO_API_KEY,
+      "content-type": "application/json",
     },
+    body: JSON.stringify({
+      sender: {
+        name: env.BREVO_SENDER_NAME,
+        email: env.BREVO_SENDER_EMAIL,
+      },
+      to: [
+        {
+          email: toEmail,
+          name: toName,
+        },
+      ],
+      subject,
+      htmlContent,
+    }),
   });
-};
+
+  if (!response.ok) {
+    const errorBody = await response.text().catch(() => "Unknown error");
+    throw new Error(`Brevo API error (${response.status}): ${errorBody}`);
+  }
+}
 
 export async function sendOTPEmail(email: string, otp: string, username: string) {
   try {
-    const transporter = createTransporter();
-
-    const mailOptions = {
-      from: `"${process.env.SMTP_FROM_NAME || "Quibble"}" <${process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER}>`,
-      to: email,
+    await sendBrevoEmail({
+      toEmail: email,
+      toName: username,
       subject: "Verify your email - Quibble",
-      html: `
+      htmlContent: `
         <!DOCTYPE html>
         <html>
         <head>
@@ -78,9 +109,8 @@ export async function sendOTPEmail(email: string, otp: string, username: string)
         </body>
         </html>
       `,
-    };
+    });
 
-    await transporter.sendMail(mailOptions);
     logger.info(`OTP email sent successfully to ${email}`);
     return { success: true };
   } catch (error) {
@@ -95,14 +125,13 @@ export function generateOTP(): string {
 
 export async function sendPasswordResetEmail(email: string, token: string, username: string) {
   try {
-    const transporter = createTransporter();
     const resetUrl = `${env.FRONTEND_URL}/reset-password?token=${token}`;
 
-    const mailOptions = {
-      from: `"${process.env.SMTP_FROM_NAME || "Quibble"}" <${process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER}>`,
-      to: email,
+    await sendBrevoEmail({
+      toEmail: email,
+      toName: username,
       subject: "Password Reset - Quibble",
-      html: `
+      htmlContent: `
         <!DOCTYPE html>
         <html>
         <head>
@@ -149,9 +178,8 @@ export async function sendPasswordResetEmail(email: string, token: string, usern
         </body>
         </html>
       `,
-    };
+    });
 
-    await transporter.sendMail(mailOptions);
     logger.info(`Password reset email sent successfully to ${email}`);
     return { success: true };
   } catch (error) {
